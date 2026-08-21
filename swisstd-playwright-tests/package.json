@@ -1,0 +1,27 @@
+{
+  "name": "swisstd-playground-tests",
+  "version": "1.0.0",
+  "description": "Automatische Playwright-Testfälle für SwissTD Playground (https://pg.swisstd.ch/)",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:ui": "playwright test --ui",
+    "test:debug": "playwright test --debug",
+    "test:report": "playwright show-report",
+    "test:smoke": "playwright test --grep @smoke",
+    "test:regression": "playwright test --grep @regression",
+    "test:a11y": "playwright test --grep @accessibility",
+    "test:api": "playwright test --grep @api",
+    "test:perf": "playwright test --grep @performance",
+    "lint": "eslint tests/ --ext .ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.44.0",
+    "@axe-core/playwright": "^4.9.0",
+    "typescript": "^5.4.5",
+    "eslint": "^9.2.0",
+    "@typescript-eslint/parser": "^7.9.0",
+    "@typescript-eslint/eslint-plugin": "^7.9.0",
+    "dotenv": "^16.4.5"
+  }
+}

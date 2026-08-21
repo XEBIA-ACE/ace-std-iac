@@ -1,0 +1,390 @@
+name: 🎭 Playwright Tests – SwissTD Playground
+
+on:
+  push:
+    branches: [main, develop, ace-experiment, "feature/**"]
+  pull_request:
+    branches: [main, develop, ace-experiment]
+  schedule:
+    # Täglich 06:00 UTC (08:00 Schweizer Zeit)
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      test_tags:
+        description: 'Test-Tags (z.B. @smoke, @regression, @api, @accessibility)'
+        required: false
+        default: '@smoke'
+      browser:
+        description: 'Browser'
+        required: false
+        default: 'chromium'
+        type: choice
+        options: [chromium, firefox, webkit, all]
+
+env:
+  NODE_VERSION: '20'
+  BASE_URL: ${{ secrets.BASE_URL || 'https://pg.swisstd.ch' }}
+  API_BASE_URL: ${{ secrets.API_BASE_URL || 'https://pg.swisstd.ch' }}
+  TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}
+  TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}
+
+defaults:
+  run:
+    working-directory: swisstd-playground-tests
+
+jobs:
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 1 – Abhängigkeiten & Browser installieren / cachen
+  # ──────────────────────────────────────────────────────────────────────────
+  install:
+    name: 📦 Install & Cache
+    runs-on: ubuntu-latest
+    outputs:
+      playwright-version: ${{ steps.pw-version.outputs.version }}
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v4
+
+      - name: 🟢 Node.js ${{ env.NODE_VERSION }} einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: swisstd-playground-tests/package-lock.json
+
+      - name: 📥 npm ci
+        run: npm ci
+
+      - name: 🔖 Playwright-Version bestimmen
+        id: pw-version
+        run: |
+          VERSION=$(npx playwright --version | sed 's/Version //')
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Playwright $VERSION"
+
+      - name: 🗄️ Playwright-Browser-Cache prüfen
+        id: cache-browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-browsers-${{ steps.pw-version.outputs.version }}-${{ runner.os }}
+
+      - name: 🌐 Playwright-Browser installieren (bei Cache-Miss)
+        if: steps.cache-browsers.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps
+
+      - name: 📦 node_modules cachen
+        uses: actions/cache@v4
+        with:
+          path: swisstd-playground-tests/node_modules
+          key: node-modules-${{ hashFiles('swisstd-playground-tests/package-lock.json') }}
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 2 – Smoke-Tests (schnell, blockiert Merge bei Fehler)
+  # ──────────────────────────────────────────────────────────────────────────
+  smoke:
+    name: 💨 Smoke Tests
+    needs: install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: swisstd-playground-tests/package-lock.json
+
+      - name: 📦 node_modules wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: swisstd-playground-tests/node_modules
+          key: node-modules-${{ hashFiles('swisstd-playground-tests/package-lock.json') }}
+
+      - name: 🌐 Browser-Cache wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-browsers-${{ needs.install.outputs.playwright-version }}-${{ runner.os }}
+          restore-keys: pw-browsers-
+
+      - name: 🔧 System-Deps (Chromium)
+        run: npx playwright install-deps chromium
+
+      - name: 💨 Smoke-Tests ausführen
+        run: npx playwright test --grep "@smoke" --project=chromium --reporter=list,html
+        env:
+          CI: true
+
+      - name: 📊 HTML-Report hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-report
+          path: swisstd-playground-tests/playwright-report/
+          retention-days: 7
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 3 – Regression-Tests (Browser-Matrix, parallel)
+  # ──────────────────────────────────────────────────────────────────────────
+  regression:
+    name: 🔄 Regression – ${{ matrix.browser }}
+    needs: smoke
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: swisstd-playground-tests/package-lock.json
+
+      - name: 📦 node_modules wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: swisstd-playground-tests/node_modules
+          key: node-modules-${{ hashFiles('swisstd-playground-tests/package-lock.json') }}
+
+      - name: 🌐 Browser-Cache wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-browsers-${{ needs.install.outputs.playwright-version }}-${{ runner.os }}
+          restore-keys: pw-browsers-
+
+      - name: 🔧 System-Deps (${{ matrix.browser }})
+        run: npx playwright install-deps ${{ matrix.browser }}
+
+      - name: 🔄 Regression-Tests (${{ matrix.browser }})
+        run: npx playwright test --grep "@regression" --project=${{ matrix.browser }} --reporter=list,html
+        env:
+          CI: true
+
+      - name: 📊 Report hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-report-${{ matrix.browser }}
+          path: swisstd-playground-tests/playwright-report/
+          retention-days: 14
+
+      - name: 🎬 Videos & Traces hochladen (nur bei Fehler)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-artifacts-${{ matrix.browser }}
+          path: swisstd-playground-tests/test-results/
+          retention-days: 7
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 4 – API-Tests
+  # ──────────────────────────────────────────────────────────────────────────
+  api-tests:
+    name: 🌐 API Tests
+    needs: smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: swisstd-playground-tests/package-lock.json
+
+      - name: 📦 node_modules wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: swisstd-playground-tests/node_modules
+          key: node-modules-${{ hashFiles('swisstd-playground-tests/package-lock.json') }}
+
+      - name: 🌐 Browser-Cache wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-browsers-${{ needs.install.outputs.playwright-version }}-${{ runner.os }}
+          restore-keys: pw-browsers-
+
+      - name: 🌐 API-Tests ausführen
+        run: npx playwright test --grep "@api" --project=api --reporter=list,html
+        env:
+          CI: true
+
+      - name: 📊 Report hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-test-report
+          path: swisstd-playground-tests/playwright-report/
+          retention-days: 14
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 5 – Accessibility-Tests (WCAG 2.1 AA)
+  # ──────────────────────────────────────────────────────────────────────────
+  accessibility:
+    name: ♿ Accessibility Tests (WCAG 2.1 AA)
+    needs: smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: swisstd-playground-tests/package-lock.json
+
+      - name: 📦 node_modules wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: swisstd-playground-tests/node_modules
+          key: node-modules-${{ hashFiles('swisstd-playground-tests/package-lock.json') }}
+
+      - name: 🌐 Browser-Cache wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-browsers-${{ needs.install.outputs.playwright-version }}-${{ runner.os }}
+          restore-keys: pw-browsers-
+
+      - name: 🔧 System-Deps (Chromium)
+        run: npx playwright install-deps chromium
+
+      - name: ♿ Accessibility-Tests ausführen
+        run: npx playwright test --grep "@accessibility" --project=chromium --reporter=list,html
+        env:
+          CI: true
+
+      - name: 📊 Report hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a11y-report
+          path: swisstd-playground-tests/playwright-report/
+          retention-days: 14
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 6 – Performance-Tests (Web Vitals)
+  # ──────────────────────────────────────────────────────────────────────────
+  performance:
+    name: ⚡ Performance Tests (Web Vitals)
+    needs: smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: swisstd-playground-tests/package-lock.json
+
+      - name: 📦 node_modules wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: swisstd-playground-tests/node_modules
+          key: node-modules-${{ hashFiles('swisstd-playground-tests/package-lock.json') }}
+
+      - name: 🌐 Browser-Cache wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-browsers-${{ needs.install.outputs.playwright-version }}-${{ runner.os }}
+          restore-keys: pw-browsers-
+
+      - name: 🔧 System-Deps (Chromium)
+        run: npx playwright install-deps chromium
+
+      - name: ⚡ Performance-Tests ausführen
+        run: npx playwright test --grep "@performance" --project=chromium --reporter=list,html
+        env:
+          CI: true
+
+      - name: 📊 Report hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-report
+          path: swisstd-playground-tests/playwright-report/
+          retention-days: 14
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 7 – Security-Tests
+  # ──────────────────────────────────────────────────────────────────────────
+  security:
+    name: 🔒 Security Tests
+    needs: smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: swisstd-playground-tests/package-lock.json
+
+      - name: 📦 node_modules wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: swisstd-playground-tests/node_modules
+          key: node-modules-${{ hashFiles('swisstd-playground-tests/package-lock.json') }}
+
+      - name: 🌐 Browser-Cache wiederherstellen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-browsers-${{ needs.install.outputs.playwright-version }}-${{ runner.os }}
+          restore-keys: pw-browsers-
+
+      - name: 🔧 System-Deps (Chromium)
+        run: npx playwright install-deps chromium
+
+      - name: 🔒 Security-Tests ausführen
+        run: npx playwright test --grep "@security" --project=chromium --reporter=list,html
+        env:
+          CI: true
+
+      - name: 📊 Report hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-report
+          path: swisstd-playground-tests/playwright-report/
+          retention-days: 14
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 8 – Zusammenfassung & GitHub-Step-Summary
+  # ──────────────────────────────────────────────────────────────────────────
+  summary:
+    name: 📋 Test-Zusammenfassung
+    needs: [smoke, regression, api-tests, accessibility, performance, security]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: 📋 GitHub Step Summary schreiben
+        run: |
+          cat >> $GITHUB_STEP_SUMMARY << 'EOF'
+          ## 🎭 SwissTD Playground – Test-Ergebnisse
+
+          | Test-Suite | Status |
+          |------------|--------|
+          | 💨 Smoke Tests | ${{ needs.smoke.result == 'success' && '✅ Bestanden' || needs.smoke.result == 'skipped' && '⏭️ Übersprungen' || '❌ Fehlgeschlagen' }} |
+          | 🔄 Regression (Chromium) | ${{ needs.regression.result == 'success' && '✅ Bestanden' || needs.regression.result == 'skipped' && '⏭️ Übersprungen' || '❌ Fehlgeschlagen' }} |
+          | 🌐 API Tests | ${{ needs.api-tests.result == 'success' && '✅ Bestanden' || needs.api-tests.result == 'skipped' && '⏭️ Übersprungen' || '❌ Fehlgeschlagen' }} |
+          | ♿ Accessibility | ${{ needs.accessibility.result == 'success' && '✅ Bestanden' || needs.accessibility.result == 'skipped' && '⏭️ Übersprungen' || '❌ Fehlgeschlagen' }} |
+          | ⚡ Performance | ${{ needs.performance.result == 'success' && '✅ Bestanden' || needs.performance.result == 'skipped' && '⏭️ Übersprungen' || '❌ Fehlgeschlagen' }} |
+          | 🔒 Security | ${{ needs.security.result == 'success' && '✅ Bestanden' || needs.security.result == 'skipped' && '⏭️ Übersprungen' || '❌ Fehlgeschlagen' }} |
+
+          ---
+          🌐 **Getestete URL:** https://pg.swisstd.ch
+          📅 **Ausgeführt:** ${{ github.event_name }} @ ${{ github.sha }}
+          🌿 **Branch:** ${{ github.ref_name }}
+          EOF
+        shell: bash
+        working-directory: .

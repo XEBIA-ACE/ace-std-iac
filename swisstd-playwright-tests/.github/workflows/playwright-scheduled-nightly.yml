@@ -1,0 +1,91 @@
+name: 🌙 Nightly Full Regression – SwissTD Playground
+
+on:
+  schedule:
+    # Täglich 22:00 UTC (00:00 Schweizer Zeit)
+    - cron: '0 22 * * *'
+  workflow_dispatch:
+
+env:
+  NODE_VERSION: '20'
+  BASE_URL: ${{ secrets.BASE_URL || 'https://pg.swisstd.ch' }}
+  TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}
+  TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}
+
+defaults:
+  run:
+    working-directory: swisstd-playground-tests
+
+jobs:
+  nightly-full:
+    name: 🌙 Nightly – ${{ matrix.browser }} – ${{ matrix.shard }}/3
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: swisstd-playground-tests/package-lock.json
+
+      - run: npm ci
+
+      - name: 🌐 Playwright Browser + Deps installieren
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+
+      - name: 🌙 Alle Tests ausführen (Shard ${{ matrix.shard }}/3)
+        run: |
+          npx playwright test \
+            --project=${{ matrix.browser }} \
+            --shard=${{ matrix.shard }}/3 \
+            --reporter=list,blob
+        env:
+          CI: true
+
+      - name: 📦 Blob-Report hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blob-report-${{ matrix.browser }}-${{ matrix.shard }}
+          path: swisstd-playground-tests/blob-report/
+          retention-days: 3
+
+  # Alle Blob-Reports zu einem HTML-Report zusammenführen
+  merge-reports:
+    name: 📊 Reports zusammenführen
+    needs: nightly-full
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: swisstd-playground-tests/package-lock.json
+
+      - run: npm ci
+
+      - name: 📥 Alle Blob-Reports herunterladen
+        uses: actions/download-artifact@v4
+        with:
+          path: swisstd-playground-tests/all-blob-reports
+          pattern: blob-report-*
+          merge-multiple: true
+
+      - name: 🔀 Reports zusammenführen
+        run: npx playwright merge-reports --reporter html ./all-blob-reports
+
+      - name: 📤 Merged HTML-Report hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-full-report
+          path: swisstd-playground-tests/playwright-report/
+          retention-days: 30
